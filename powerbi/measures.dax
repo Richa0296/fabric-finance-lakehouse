@@ -1,0 +1,260 @@
+// =====================================================================================
+// Larkstone finance semantic model - measure library
+//
+// How to load: Power BI Desktop > DAX query view > paste this file > Run, then click
+// "Update model with changes". Requires an empty table named _Measures
+// (Home > Enter data > name it _Measures). Formats and folders: see powerbi/README.md.
+//
+// Sign convention: fact_pl_monthly stores P&L sign (revenue +, costs -). A subtotal is a
+// plain sum, and Actual - Budget is positive when FAVOURABLE on every line.
+// =====================================================================================
+DEFINE
+
+    // ------------------------------------------------------------------ Scenarios (USD)
+    // REMOVEFILTERS on dim_scenario makes each measure independent of any scenario slicer.
+    MEASURE '_Measures'[Actual] =
+        CALCULATE (
+            SUM ( fact_pl_monthly[amount_usd] ),
+            REMOVEFILTERS ( dim_scenario ),
+            dim_scenario[scenario_type] = "Actual"
+        )
+
+    MEASURE '_Measures'[Actual (Constant Currency)] =
+        CALCULATE (
+            SUM ( fact_pl_monthly[amount_usd_budget_rate] ),
+            REMOVEFILTERS ( dim_scenario ),
+            dim_scenario[scenario_type] = "Actual"
+        )
+
+    MEASURE '_Measures'[Actual (Local Currency)] =
+        IF (
+            HASONEVALUE ( dim_entity[functional_currency] ),
+            CALCULATE (
+                SUM ( fact_pl_monthly[amount_local] ),
+                REMOVEFILTERS ( dim_scenario ),
+                dim_scenario[scenario_type] = "Actual"
+            )
+        )
+
+    MEASURE '_Measures'[Budget] =
+        CALCULATE (
+            SUM ( fact_pl_monthly[amount_usd] ),
+            REMOVEFILTERS ( dim_scenario ),
+            dim_scenario[scenario_type] = "Budget"
+        )
+
+    // The most recent forecast of each fiscal year
+    MEASURE '_Measures'[Forecast] =
+        CALCULATE (
+            SUM ( fact_pl_monthly[amount_usd] ),
+            REMOVEFILTERS ( dim_scenario ),
+            dim_scenario[is_latest_forecast] = TRUE ()
+        )
+
+    // Whatever the scenario slicer says (for a "compare any two scenarios" page)
+    MEASURE '_Measures'[Selected Scenario] = SUM ( fact_pl_monthly[amount_usd] )
+
+    // Budget for closed months only, so year-to-date comparisons are like for like
+    MEASURE '_Measures'[Budget (Closed Periods)] =
+        CALCULATE ( [Budget], dim_date[is_closed_period] = TRUE () )
+
+    // Actuals for closed months + latest forecast for the rest of the year
+    MEASURE '_Measures'[Outlook] =
+        CALCULATE ( [Actual], dim_date[is_closed_period] = TRUE () )
+            + CALCULATE ( [Forecast], dim_date[is_closed_period] = FALSE () )
+
+    // ------------------------------------------------------------------ Variances
+    MEASURE '_Measures'[Var vs Budget] =
+        VAR _b = [Budget (Closed Periods)]
+        RETURN IF ( NOT ISBLANK ( _b ), [Actual] - _b )
+
+    MEASURE '_Measures'[Var vs Budget %] =
+        DIVIDE ( [Var vs Budget], ABS ( [Budget (Closed Periods)] ) )
+
+    // Exchange-rate effect: the same actuals at actual rates versus at budget rates
+    MEASURE '_Measures'[FX Impact] = [Actual] - [Actual (Constant Currency)]
+
+    // Business performance with currency movements removed
+    MEASURE '_Measures'[Var vs Budget (Constant Currency)] =
+        VAR _b = [Budget (Closed Periods)]
+        RETURN IF ( NOT ISBLANK ( _b ), [Actual (Constant Currency)] - _b )
+
+    MEASURE '_Measures'[Outlook vs Budget] =
+        VAR _b = [Budget]
+        RETURN IF ( NOT ISBLANK ( _b ), [Outlook] - _b )
+
+    MEASURE '_Measures'[Outlook vs Budget %] = DIVIDE ( [Outlook vs Budget], ABS ( [Budget] ) )
+
+    // Conditional formatting: favourable is always >= 0 thanks to the P&L sign convention
+    MEASURE '_Measures'[Variance Colour] =
+        VAR _v = [P&L Var vs Budget]
+        RETURN SWITCH ( TRUE (), ISBLANK ( _v ), BLANK (), _v >= 0, "#1B7F3B", "#B42318" )
+
+    // ------------------------------------------------------------------ P&L layout with subtotals
+    // A subtotal line (Gross profit, EBITDA, ...) is the sum of every detail line above it.
+    MEASURE '_Measures'[P&L Actual] =
+        VAR _order = SELECTEDVALUE ( dim_report_line[line_order] )
+        RETURN
+            IF (
+                SELECTEDVALUE ( dim_report_line[is_subtotal] ),
+                CALCULATE ( [Actual], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < _order ),
+                [Actual]
+            )
+
+    MEASURE '_Measures'[P&L Budget] =
+        VAR _order = SELECTEDVALUE ( dim_report_line[line_order] )
+        RETURN
+            IF (
+                SELECTEDVALUE ( dim_report_line[is_subtotal] ),
+                CALCULATE ( [Budget (Closed Periods)], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < _order ),
+                [Budget (Closed Periods)]
+            )
+
+    MEASURE '_Measures'[P&L Outlook] =
+        VAR _order = SELECTEDVALUE ( dim_report_line[line_order] )
+        RETURN
+            IF (
+                SELECTEDVALUE ( dim_report_line[is_subtotal] ),
+                CALCULATE ( [Outlook], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < _order ),
+                [Outlook]
+            )
+
+    MEASURE '_Measures'[P&L Full-Year Budget] =
+        VAR _order = SELECTEDVALUE ( dim_report_line[line_order] )
+        RETURN
+            IF (
+                SELECTEDVALUE ( dim_report_line[is_subtotal] ),
+                CALCULATE ( [Budget], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < _order ),
+                [Budget]
+            )
+
+    MEASURE '_Measures'[P&L Var vs Budget] =
+        VAR _b = [P&L Budget]
+        RETURN IF ( NOT ISBLANK ( _b ), [P&L Actual] - _b )
+
+    MEASURE '_Measures'[P&L Var vs Budget %] = DIVIDE ( [P&L Var vs Budget], ABS ( [P&L Budget] ) )
+
+    MEASURE '_Measures'[P&L % of Net Revenue] =
+        DIVIDE (
+            [P&L Actual],
+            CALCULATE ( [Actual], REMOVEFILTERS ( dim_report_line ), dim_report_line[report_line_key] = 1 )
+        )
+
+    // ------------------------------------------------------------------ Headline KPIs
+    MEASURE '_Measures'[Net Revenue] =
+        CALCULATE ( [Actual], REMOVEFILTERS ( dim_report_line ), dim_report_line[report_line_key] = 1 )
+
+    MEASURE '_Measures'[Net Revenue Budget] =
+        CALCULATE ( [Budget (Closed Periods)], REMOVEFILTERS ( dim_report_line ), dim_report_line[report_line_key] = 1 )
+
+    MEASURE '_Measures'[Gross Profit] =
+        CALCULATE ( [Actual], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < 30 )
+
+    MEASURE '_Measures'[Gross Margin %] = DIVIDE ( [Gross Profit], [Net Revenue] )
+
+    MEASURE '_Measures'[EBITDA] =
+        CALCULATE ( [Actual], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < 110 )
+
+    MEASURE '_Measures'[EBITDA Budget] =
+        CALCULATE ( [Budget (Closed Periods)], REMOVEFILTERS ( dim_report_line ), dim_report_line[line_order] < 110 )
+
+    MEASURE '_Measures'[EBITDA Margin %] = DIVIDE ( [EBITDA], [Net Revenue] )
+
+    MEASURE '_Measures'[Net Profit] = CALCULATE ( [Actual], REMOVEFILTERS ( dim_report_line ) )
+
+    MEASURE '_Measures'[Net Profit Budget] =
+        CALCULATE ( [Budget (Closed Periods)], REMOVEFILTERS ( dim_report_line ) )
+
+    MEASURE '_Measures'[Net Profit Outlook] = CALCULATE ( [Outlook], REMOVEFILTERS ( dim_report_line ) )
+
+    MEASURE '_Measures'[Net Margin %] = DIVIDE ( [Net Profit], [Net Revenue] )
+
+    // Operating expenses as positive numbers, for cost-centre views
+    MEASURE '_Measures'[Opex] =
+        - CALCULATE (
+            [Actual],
+            REMOVEFILTERS ( dim_report_line ),
+            dim_report_line[line_order] > 30,
+            dim_report_line[line_order] < 110
+        )
+
+    MEASURE '_Measures'[Opex Budget] =
+        - CALCULATE (
+            [Budget (Closed Periods)],
+            REMOVEFILTERS ( dim_report_line ),
+            dim_report_line[line_order] > 30,
+            dim_report_line[line_order] < 110
+        )
+
+    MEASURE '_Measures'[Opex Overspend] =
+        VAR _gap = [Opex] - [Opex Budget]
+        RETURN IF ( _gap > 0, _gap )
+
+    // ------------------------------------------------------------------ Time intelligence (fiscal year ends 31 March)
+    MEASURE '_Measures'[Actual YTD] = TOTALYTD ( [Actual], dim_date[date], "3/31" )
+
+    MEASURE '_Measures'[Budget YTD] = TOTALYTD ( [Budget (Closed Periods)], dim_date[date], "3/31" )
+
+    MEASURE '_Measures'[Var vs Budget YTD] =
+        VAR _b = [Budget YTD]
+        RETURN IF ( NOT ISBLANK ( _b ), [Actual YTD] - _b )
+
+    MEASURE '_Measures'[Actual PY] = CALCULATE ( [Actual], SAMEPERIODLASTYEAR ( dim_date[date] ) )
+
+    MEASURE '_Measures'[Actual YoY %] =
+        VAR _py = [Actual PY]
+        RETURN IF ( NOT ISBLANK ( _py ), DIVIDE ( [Actual] - _py, ABS ( _py ) ) )
+
+    MEASURE '_Measures'[Actual Rolling 12M] =
+        CALCULATE ( [Actual], DATESINPERIOD ( dim_date[date], MAX ( dim_date[date] ), -12, MONTH ) )
+
+    MEASURE '_Measures'[Last Closed Period] =
+        CALCULATE ( MAX ( dim_date[fiscal_year_period] ), REMOVEFILTERS ( dim_date ), dim_date[is_closed_period] = TRUE () )
+
+    // ------------------------------------------------------------------ Forecast quality
+    // Pick one forecast in a slicer on dim_scenario[scenario_name]; compares it with actuals for closed months.
+    MEASURE '_Measures'[Selected Forecast] =
+        CALCULATE ( SUM ( fact_pl_monthly[amount_usd] ), KEEPFILTERS ( dim_scenario[scenario_type] = "Forecast" ) )
+
+    MEASURE '_Measures'[Forecast Error %] =
+        VAR _f = CALCULATE ( [Selected Forecast], dim_date[is_closed_period] = TRUE () )
+        VAR _a = CALCULATE ( [Actual (Constant Currency)], dim_date[is_closed_period] = TRUE () )
+        RETURN IF ( NOT ISBLANK ( _f ), DIVIDE ( _f - _a, ABS ( _a ) ) )
+
+    // ------------------------------------------------------------------ Ledger drill-through
+    MEASURE '_Measures'[GL Amount (P&L sign)] = SUM ( fact_gl_lines[pl_amount_usd] )
+
+    MEASURE '_Measures'[GL Lines] = COUNTROWS ( fact_gl_lines )
+
+    MEASURE '_Measures'[GL Journals] = DISTINCTCOUNT ( fact_gl_lines[journal_id] )
+
+    MEASURE '_Measures'[Prior-Period Adjustments] =
+        CALCULATE ( [GL Amount (P&L sign)], fact_gl_lines[is_prior_period_adjustment] = TRUE () )
+
+    // Same lines, placed on the calendar by posting date instead of period (inactive relationship)
+    MEASURE '_Measures'[GL Amount by Posting Date] =
+        CALCULATE ( [GL Amount (P&L sign)], USERELATIONSHIP ( fact_gl_lines[posting_date_key], dim_date[date_key] ) )
+
+    // ------------------------------------------------------------------ FX
+    MEASURE '_Measures'[Average Rate] = AVERAGE ( fact_fx_rates[avg_rate] )
+
+    MEASURE '_Measures'[Closing Rate] = AVERAGE ( fact_fx_rates[closing_rate] )
+
+    MEASURE '_Measures'[Budget Rate] = AVERAGE ( fact_fx_rates[budget_rate] )
+
+    // Units of currency per USD: a positive move means the currency weakened against the budget rate
+    MEASURE '_Measures'[Rate vs Budget %] = DIVIDE ( [Average Rate] - [Budget Rate], [Budget Rate] )
+
+// Smoke test: FY2027 year-to-date P&L by report line
+EVALUATE
+SUMMARIZECOLUMNS (
+    dim_report_line[line_order],
+    dim_report_line[line_name],
+    TREATAS ( { "FY2027" }, dim_date[fiscal_year] ),
+    "Actual", [P&L Actual],
+    "Budget", [P&L Budget],
+    "Var vs Budget", [P&L Var vs Budget],
+    "Var %", [P&L Var vs Budget %],
+    "Outlook", [P&L Outlook]
+)
+ORDER BY dim_report_line[line_order]

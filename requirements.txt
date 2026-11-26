@@ -1,0 +1,9 @@
+# Matches Microsoft Fabric Runtime 1.3 (Spark 3.5, Delta Lake 3.2). Requires Java 17.
+pyspark==3.5.3
+delta-spark==3.2.1
+pandas
+pyarrow
+openpyxl
+jupyter
+nbclient
+nbformat
